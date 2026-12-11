@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 from http.cookiejar import Cookie, LWPCookieJar
 from os.path import expanduser
@@ -9,6 +10,9 @@ from requests.exceptions import ConnectionError
 from requests_html import HTMLSession
 
 CSRF_TOKEN_INPUT_ID = 'edit-csrfToken'
+# CodeChef pages no longer expose the token in a hidden
+# ``<input id="edit-csrfToken">``; they set ``window.csrfToken`` inline instead.
+CSRF_TOKEN_SCRIPT_RE = re.compile(r"(?:window\.)?csrfToken\s*=\s*['\"]([^'\"]+)['\"]")
 MIN_NUM_SPACES = 3
 BASE_URL = 'https://www.codechef.com'
 SERVER_DOWN_MSG = 'Please try again later. Seems like CodeChef server is down!'
@@ -170,4 +174,24 @@ def print_response(data_type='text', code=200, data=None, extra=None, **kwargs):
 
 def get_csrf_token(rhtml, selector):
     token = rhtml.find(f"#{selector}", first=True)
-    return token and hasattr(token.element, 'value') and token.element.value
+    token = token and hasattr(token.element, 'value') and token.element.value
+    if token:
+        return token
+
+    # Fall back to the ``window.csrfToken = '...'`` assignment in the page
+    # source/scripts, which is where CodeChef now puts the token.
+    sources = []
+    for attr in ('html', 'raw_html', 'text'):
+        value = getattr(rhtml, attr, None)
+        if isinstance(value, str) and value:
+            sources.append(value)
+    if not sources:
+        try:
+            sources = [script.text for script in rhtml.find('script') if script.text]
+        except Exception:
+            sources = []
+    for source in sources:
+        match = CSRF_TOKEN_SCRIPT_RE.search(source)
+        if match:
+            return match.group(1)
+    return None
