@@ -56,21 +56,52 @@ def make_login_req(username, password, disconnect_sessions):
     with HTMLSession() as session:
         set_session_cookies(session)
 
+        # Fetch a page first so the session gets its cookies and we can
+        # extract the CSRF token CodeChef expects on the login POST.
+        # Without this the login POST is rejected / has no token to send.
+        resp = request(session=session)
+        token = resp and get_csrf_token(resp.html, CSRF_TOKEN_INPUT_ID)
+        if not token:
+            return [{'data': CSRF_TOKEN_MISSING, 'code': 500}]
+
         data = {
             'name': username,
             'pass': password,
             'form_id': LOGIN_FORM_ID,
+            'csrfToken': token,
         }
 
-        resp = request(url=LOGIN_URL, session=session, method='POST', data=data)
-        resp_json = resp.json()
+        resp = request(
+            url=LOGIN_URL, session=session, method='POST', data=data, token=token)
 
-        if resp.status_code == 200:
+        if resp.status_code != 200:
+            return [{'code': 503}]
+
+        # Current login endpoint answers with JSON; older/HTML responses
+        # (session-limit page, logout button) are handled below.
+        try:
+            resp_json = resp.json()
+        except (TypeError, ValueError):
+            resp_json = None
+
+        if isinstance(resp_json, dict) and 'status' in resp_json:
             if resp_json.get('status') == "success":
                 save_session_cookies(session, username)
                 return [{'data': LOGIN_SUCCESS_MSG}]
             return [{'data': INCORRECT_CREDS_MSG, 'code': 400}]
-        return [{'code': 503}]
+
+        resp_html = resp.html
+        if resp_html.find(SESSION_LIMIT_FORM_ID):
+            if disconnect_sessions:
+                resps = disconnect_active_sessions(session, resp_html)
+                save_session_cookies(session, username)
+                return resps
+            logout(session=session)
+            return [{'data': SESSION_LIMIT_MSG, 'code': 400}]
+        elif resp_html.find(LOGOUT_BUTTON_CLASS):
+            save_session_cookies(session, username)
+            return [{'data': LOGIN_SUCCESS_MSG}]
+        return [{'data': INCORRECT_CREDS_MSG, 'code': 400}]
 
 
 def login(username=None, password=None, disconnect_sessions=False):
